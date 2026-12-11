@@ -1,0 +1,31 @@
+#ifndef LJI_GFX_H
+#define LJI_GFX_H
+
+#include <vulkan/vulkan.h>
+
+#ifndef LJI_NO_STRIP
+#define gfx_Context lji_gfx_Context
+#define gfx_Queue lji_gfx_Queue
+#define gfx_Queue_Type lji_gfx_Queue_Type
+#define gfx_create_context lji_gfx_create_context
+#define gfx_context_init lji_gfx_context_init
+#define gfx_context_get_vk_instance lji_gfx_context_get_vk_instance
+#define gfx_context_get_app_name lji_gfx_context_get_app_name
+#define gfx_context_free lji_gfx_context_free
+#endif
+
+enum lji_gfx_Queue_Type {
+  GRAPHICS_QUEUE = 1u << 0,
+  COMPUTE_QUEUE   = 1u << 1,
+  TRANSFER_QUEUE = 1u << 2,
+};
+
+typedef struct lji_gfx_Context lji_gfx_Context;
+typedef struct lji_gfx_Queue lji_gfx_Queue;
+
+lji_gfx_Context *lji_gfx_create_context(const char *app_name);
+bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t requested_queues);
+VkInstance lji_gfx_context_get_vk_instance(const lji_gfx_Context *ctx);
+const char *lji_gfx_context_get_app_name(const gfx_Context *ctx);
+void lji_gfx_context_free(lji_gfx_Context *ctx);
+#endif //LJI_GFX_H

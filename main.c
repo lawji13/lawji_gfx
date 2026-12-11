@@ -1,0 +1,44 @@
+#include "lji_gfx.h"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+
+const char *app_name = "GFX TEST";
+SDL_Window *window = NULL;
+int window_width = 800;
+int window_height = 600;
+VkSurfaceKHR surface;
+
+static void create_window()
+{
+  printf("INFO: Creating Window...\n");
+  SDL_Init(SDL_INIT_VIDEO);
+
+  if(NULL == (window = SDL_CreateWindow(app_name, window_width, window_height, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE))) {
+    fprintf(stderr, "ERROR: Could not create window: %s\n", SDL_GetError());
+    exit(1);
+  }
+
+  SDL_SetWindowRelativeMouseMode(window, true);
+}
+
+int main(int, char **)
+{
+
+  create_window();
+
+  gfx_Context *ctx = gfx_create_context(app_name);
+  if(!ctx) {
+    return 1;
+  }
+  printf("%p\napp_name: %s\n", ctx, gfx_context_get_app_name(ctx));
+  SDL_Vulkan_CreateSurface(window, gfx_context_get_vk_instance(ctx), NULL, &surface);
+
+  gfx_context_init(ctx, surface, GRAPHICS_QUEUE);
+  gfx_context_free(ctx);
+
+  return 0;
+}
