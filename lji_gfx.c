@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define MAX_FRAMES_IN_FLIGHT 2
+
 #ifdef _DEBUG
 static const char *validation_layers[] = {"VK_LAYER_KHRONOS_validation"};
 #endif
@@ -13,33 +15,47 @@ struct lji_gfx_Context {
   const char *app_name;
   VkInstance instance;
   VkSurfaceKHR surface;
+  uint32_t window_width;
+  uint32_t window_height;
   VkQueueFlags requested_queues;
   VkQueue queue;
   uint32_t queue_families_index;
   VkPhysicalDevice physical_device;
   VkDevice logical_device;
+  VkSwapchainKHR swapchain;
+  uint32_t swapchain_image_count;
+  VkImage *swapchain_images;
+  VkImageView *swapchain_image_views;
+  VkCommandPool command_pool;
+  VkCommandBuffer command_buffers[MAX_FRAMES_IN_FLIGHT];
+  bool initialized;
 };
 
-static lji_gfx_Context *create_instance(const char *app_name);
+static lji_gfx_Context *create_vk_instance(const char *app_name);
 static bool select_physical_device(lji_gfx_Context *ctx);
 static bool create_logical_device(lji_gfx_Context *ctx);
+static bool create_swapchain(lji_gfx_Context *ctx);
+static bool allocate_command_buffers(lji_gfx_Context *ctx);
 
 lji_gfx_Context *lji_gfx_create_context(const char *app_name)
 {
-  return create_instance(app_name);
+  return create_vk_instance(app_name);
 }
 
-bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t requested_queues) {
+bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t window_width, uint32_t window_height, uint32_t requested_queues) {
   if (VK_NULL_HANDLE == surface) {
     fprintf(stderr, "ERROR: Surface was NULL\n");
     return false;
   }
 
   ctx->surface = surface;
-
+  ctx->window_width = window_width;
+  ctx->window_height = window_height;
+  
   VkQueueFlags queue_flags = VK_QUEUE_GRAPHICS_BIT;
   queue_flags |= requested_queues; //TODO right now lji_gfx_Queue_Type lines up but should not rely on this
   ctx->requested_queues = queue_flags;
+
   if (!select_physical_device(ctx)) {
     fprintf(stderr, "ERROR: Could not find suitable GPU device\n");
     return false;
@@ -50,7 +66,27 @@ bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t r
     return false;
   }
 
+  if (!create_swapchain(ctx)) {
+    fprintf(stderr, "ERROR: Could not create swapchain device\n");
+    return false;
+  }
+
+  if (!allocate_command_buffers(ctx)) {
+    fprintf(stderr, "ERROR: Could not allocate command buffers\n");
+    return false;
+  }
+  
+  ctx->initialized = true;
   return true;
+}
+
+void lji_gfx_context_set_window_size(lji_gfx_Context *ctx, const uint32_t width, const uint32_t height)
+{
+  ctx->window_width = width;
+  ctx->window_height = height;
+  if (ctx->initialized && ctx->swapchain != VK_NULL_HANDLE) {
+    // TODO recreate the swapchain
+  }
 }
 
 VkInstance lji_gfx_context_get_vk_instance(const lji_gfx_Context *ctx)
@@ -66,11 +102,19 @@ const char *lji_gfx_context_get_app_name(const lji_gfx_Context *ctx)
 void lji_gfx_context_free(lji_gfx_Context *ctx)
 {
   free((void*)ctx->app_name);
+  vkDestroyCommandPool(ctx->logical_device, ctx->command_pool, NULL);
+  for (uint32_t i = 0; i < ctx->swapchain_image_count; ++i) {
+    vkDestroyImageView(ctx->logical_device, ctx->swapchain_image_views[i], NULL);
+  }
+  free(ctx->swapchain_image_views);
+  free(ctx->swapchain_images);
+  vkDestroySwapchainKHR(ctx->logical_device, ctx->swapchain, NULL);
   vkDestroyDevice(ctx->logical_device, NULL);
+  vkDestroySurfaceKHR(ctx->instance, ctx->surface, NULL);
   vkDestroyInstance(ctx->instance, NULL);
 }
 
-static lji_gfx_Context *create_instance(const char *app_name)
+static lji_gfx_Context *create_vk_instance(const char *app_name)
 {
   VkApplicationInfo app_info = {
     .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -93,7 +137,7 @@ static lji_gfx_Context *create_instance(const char *app_name)
     .pApplicationInfo = &app_info,
     .enabledExtensionCount = instance_extensions_count,
     .ppEnabledExtensionNames = extension_names,
-#ifdef DEBUG
+#ifdef _DEBUG
     .enabledLayerCount = (sizeof(validation_layers)/sizeof(validation_layers[0])),
     .ppEnabledLayerNames = validation_layers,
 #endif
@@ -106,6 +150,7 @@ static lji_gfx_Context *create_instance(const char *app_name)
     return NULL;
   }
   ctx->app_name = strdup(app_name);
+  ctx->initialized = false;
   return ctx;
 }
 
@@ -199,17 +244,21 @@ static bool create_logical_device(lji_gfx_Context *ctx)
   for(uint32_t i = 0; i < queue_family_count; ++i) {
     if(queue_families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
       queue_families_index = i;
-      break;
+      VkBool32 present_support = VK_FALSE;
+      vkGetPhysicalDeviceSurfaceSupportKHR(ctx->physical_device, i, ctx->surface, &present_support);
+      if (VK_TRUE == present_support) {
+        break;
+      }
     }
   }
 
   ctx->queue_families_index = queue_families_index;
-  const float queue_pri = 1.0f;
+  const float queue_pri[] = {1.0f};
   VkDeviceQueueCreateInfo queue_create_info = {
     .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
     .queueFamilyIndex = queue_families_index,
     .queueCount = 1,
-    .pQueuePriorities = &queue_pri,
+    .pQueuePriorities = queue_pri,
   };
 
   VkPhysicalDeviceVulkan12Features enabled_1_2_features = {
@@ -248,5 +297,95 @@ static bool create_logical_device(lji_gfx_Context *ctx)
   }
 
   vkGetDeviceQueue(ctx->logical_device, ctx->queue_families_index, 0, &ctx->queue);
+  return true;
+}
+
+static bool create_swapchain(lji_gfx_Context *ctx)
+{
+  VkSurfaceCapabilitiesKHR surface_capabilities = {0};
+  vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx->physical_device, ctx->surface, &surface_capabilities);
+
+  VkExtent2D extent = surface_capabilities.currentExtent;
+  if(surface_capabilities.currentExtent.width == 0xFFFFFFFF) {
+    extent = (VkExtent2D) {
+      .width = ctx->window_width,
+      .height = ctx->window_height,
+    };
+  }
+
+  const VkFormat image_format = VK_FORMAT_B8G8R8A8_SRGB;
+  VkSwapchainCreateInfoKHR swapchain_create_info = {
+    .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+    .surface = ctx->surface,
+    .minImageCount = surface_capabilities.minImageCount,
+    .imageFormat = image_format,
+    .imageColorSpace = VK_COLORSPACE_SRGB_NONLINEAR_KHR,
+    .imageExtent = extent,
+    .imageArrayLayers = 1,
+    .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
+    .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+    .presentMode = VK_PRESENT_MODE_FIFO_KHR,
+    /* .presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR, */
+  };
+
+  if(VK_SUCCESS != vkCreateSwapchainKHR(ctx->logical_device, &swapchain_create_info, NULL, &ctx->swapchain)) {
+    fprintf(stderr, "ERROR: Could not create Swapchain\n");
+    return false;
+  }
+
+  vkGetSwapchainImagesKHR(ctx->logical_device, ctx->swapchain, &ctx->swapchain_image_count, NULL);
+  ctx->swapchain_images = malloc(sizeof(VkImage) * ctx->swapchain_image_count);
+  vkGetSwapchainImagesKHR(ctx->logical_device, ctx->swapchain, &ctx->swapchain_image_count, ctx->swapchain_images);
+
+  ctx->swapchain_image_views = malloc(sizeof(VkImageView) * ctx->swapchain_image_count);
+
+  for(uint32_t i = 0; i < ctx->swapchain_image_count; ++i) {
+    VkImageViewCreateInfo image_views_create_info = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      .image = ctx->swapchain_images[i],
+      .viewType = VK_IMAGE_VIEW_TYPE_2D,
+      .format = image_format,
+      .subresourceRange = {
+        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+        .levelCount = 1,
+        .layerCount = 1
+      },
+    };
+    
+    if(VK_SUCCESS != vkCreateImageView(ctx->logical_device, &image_views_create_info, NULL, &ctx->swapchain_image_views[i])) {
+      fprintf(stderr, "ERROR: Could not create swapchain image view[%u]\n", i);
+      return false;
+    }
+  }
+
+  return true;
+}
+
+static bool allocate_command_buffers(lji_gfx_Context *ctx)
+{
+  VkCommandPoolCreateInfo command_pool_create_info = {
+    .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+    .queueFamilyIndex = ctx->queue_families_index,
+  };
+
+  if(VK_SUCCESS != vkCreateCommandPool(ctx->logical_device, &command_pool_create_info, NULL, &ctx->command_pool)) {
+    fprintf(stderr, "ERROR: Could not create command pool\n");
+    return false;
+  }
+
+  VkCommandBufferAllocateInfo command_buffer_alloc_info = {
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    .commandPool = ctx->command_pool,
+    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    .commandBufferCount = MAX_FRAMES_IN_FLIGHT,
+  };
+
+  if(VK_SUCCESS != vkAllocateCommandBuffers(ctx->logical_device, &command_buffer_alloc_info, ctx->command_buffers)) {
+    fprintf(stderr, "ERROR: Could not allocate command buffers\n");
+    return false;
+  }
+  
   return true;
 }

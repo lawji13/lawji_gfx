@@ -27,7 +27,6 @@ static void create_window()
 
 int main(int, char **)
 {
-
   create_window();
 
   gfx_Context *ctx = gfx_create_context(app_name);
@@ -37,7 +36,7 @@ int main(int, char **)
   printf("%p\napp_name: %s\n", ctx, gfx_context_get_app_name(ctx));
   SDL_Vulkan_CreateSurface(window, gfx_context_get_vk_instance(ctx), NULL, &surface);
 
-  gfx_context_init(ctx, surface, GRAPHICS_QUEUE);
+  gfx_context_init(ctx, surface, window_width, window_height, GRAPHICS_QUEUE);
   gfx_context_free(ctx);
 
   return 0;
