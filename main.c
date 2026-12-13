@@ -36,7 +36,13 @@ int main(int, char **)
   printf("%p\napp_name: %s\n", ctx, gfx_context_get_app_name(ctx));
   SDL_Vulkan_CreateSurface(window, gfx_context_get_vk_instance(ctx), NULL, &surface);
 
-  gfx_context_init(ctx, surface, window_width, window_height, GRAPHICS_QUEUE);
+  gfx_context_init(ctx, surface, window_width, window_height, GRAPHICS_QUEUE | COMPUTE_QUEUE);
+  float triangle[] = {-0.5f, -0.5f, 0.0f,
+                      0.5f, -0.5f, 0.0f,
+                      0.0f, 0.5f, 0.0f};
+  lji_gfx_Buffer *vertex_buffer = gfx_context_create_buffer(ctx, sizeof(triangle), VERTEX);
+
+  gfx_context_free_buffer(ctx, vertex_buffer);
   gfx_context_free(ctx);
 
   return 0;

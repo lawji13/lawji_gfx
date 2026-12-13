@@ -33,12 +33,6 @@ static inline VkBufferUsageFlags convert_buffer_flags(uint32_t flags)
   for (uint32_t i = 0; i < 32; ++i) {
     if (!(flags & (1u << i))) { continue; }
     switch (1u << i) {
-    case TRANSFER_SRC:
-      vk_flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-      break;
-    case TRANSFER_DST:
-      vk_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-      break;
     case VERTEX:
       vk_flags |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
       break;

@@ -14,8 +14,9 @@ static const char *device_extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KH
 
 struct lji_gfx_Buffer {
   VkBuffer buffer;
+  VkDeviceMemory memory;
+  VkBufferUsageFlags usage;
   uint32_t size;
-  uint32_t usage;
 };
 
 struct lji_gfx_Context {
@@ -37,7 +38,6 @@ struct lji_gfx_Context {
   VkFormat depth_format;
   VkDeviceMemory depth_image_mem;
   VkImageView depth_image_view;
-  lji_gfx_Buffer vertex_buffer;
   VkCommandPool command_pool;
   VkCommandBuffer command_buffers[MAX_FRAMES_IN_FLIGHT];
   bool initialized;
@@ -55,7 +55,8 @@ lji_gfx_Context *lji_gfx_create_context(const char *app_name)
   return create_vk_instance(app_name);
 }
 
-bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t window_width, uint32_t window_height, uint32_t requested_queues) {
+bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t window_width, uint32_t window_height, uint32_t requested_queues)
+{
   if (VK_NULL_HANDLE == surface) {
     fprintf(stderr, "ERROR: Surface was NULL\n");
     return false;
@@ -97,10 +98,83 @@ bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t w
   return true;
 }
 
-lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, uint32_t size, uint32_t usage)
+static void create_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
 {
-  convert_buffer_flags(usage);
-  return NULL;
+  VkBufferCreateInfo buffer_create_info = {
+    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+    .size = buffer->size,
+    .usage = buffer->usage,
+  };
+
+  if (VK_SUCCESS != vkCreateBuffer(ctx->logical_device, &buffer_create_info, NULL, &buffer->buffer)) {
+    fprintf(stderr, "ERROR: Failed to create buffer\n");
+    free(buffer);
+    buffer = NULL;
+    return;
+  }
+  
+  VkMemoryRequirements mem_reqs;
+  vkGetBufferMemoryRequirements(ctx->logical_device, buffer->buffer, &mem_reqs);
+
+  VkMemoryPropertyFlagBits mem_flags = 0;
+  if (buffer->usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT || buffer->usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) {
+    mem_flags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+  }
+  else {
+    mem_flags |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  }
+
+  VkMemoryAllocateInfo alloc_info = {
+    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    .allocationSize = mem_reqs.size,
+    .memoryTypeIndex = find_memory(&ctx->physical_device, mem_reqs.memoryTypeBits, mem_flags),
+  };
+
+  if (VK_SUCCESS != vkAllocateMemory(ctx->logical_device, &alloc_info, NULL, &buffer->memory)) {
+    fprintf(stderr, "ERROR: Failed to allocate buffer memory\n");
+    vkDestroyBuffer(ctx->logical_device, buffer->buffer, NULL); 
+    free(buffer);
+    buffer = NULL;
+    return;
+  }
+  
+  vkBindBufferMemory(ctx->logical_device, buffer->buffer, buffer->memory, 0);
+
+  return;
+}
+
+lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, uint32_t size, uint32_t usage_flags)
+{
+  lji_gfx_Buffer *buffer = malloc(sizeof(lji_gfx_Buffer));
+
+  VkBufferUsageFlags vk_usage_flags = convert_buffer_flags(usage_flags);
+  if (usage_flags & VERTEX) {
+    vk_usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
+  }
+  
+  if (usage_flags & INDEX) {
+    vk_usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  }
+
+  buffer->usage = vk_usage_flags;
+  buffer->size = size;
+  create_buffer(ctx, buffer);
+  return buffer;
+
+  // TODO:
+  /* if (usage_flags & SHADER_DEVICE_ADDRESS) { */
+  /*   return NULL; // TODO */
+  /* } */
+
+  /* return NULL; */
+}
+
+void lji_gfx_context_free_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
+{
+  vkDestroyBuffer(ctx->logical_device, buffer->buffer, NULL); 
+  vkFreeMemory(ctx->logical_device, buffer->memory, NULL);
+  free(buffer);
 }
 
 void lji_gfx_context_set_window_size(lji_gfx_Context *ctx, const uint32_t width, const uint32_t height)
@@ -181,7 +255,8 @@ static lji_gfx_Context *create_vk_instance(const char *app_name)
   return ctx;
 }
 
-static bool physical_device_qualifies(VkPhysicalDevice physical_device, VkQueueFlags queue_flags) {
+static bool physical_device_qualifies(VkPhysicalDevice physical_device, VkQueueFlags queue_flags)
+{
   VkPhysicalDeviceProperties device_properties;
   vkGetPhysicalDeviceProperties(physical_device, &device_properties);
   if (device_properties.apiVersion < VK_MAKE_API_VERSION(0,1,3,0)) {
