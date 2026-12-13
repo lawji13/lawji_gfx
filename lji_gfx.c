@@ -1,4 +1,5 @@
 #include "lji_gfx.h"
+#include "vk_utils.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +11,12 @@
 static const char *validation_layers[] = {"VK_LAYER_KHRONOS_validation"};
 #endif
 static const char *device_extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME};
+
+struct lji_gfx_Buffer {
+  VkBuffer buffer;
+  uint32_t size;
+  uint32_t usage;
+};
 
 struct lji_gfx_Context {
   const char *app_name;
@@ -26,6 +33,11 @@ struct lji_gfx_Context {
   uint32_t swapchain_image_count;
   VkImage *swapchain_images;
   VkImageView *swapchain_image_views;
+  VkImage depth_image;
+  VkFormat depth_format;
+  VkDeviceMemory depth_image_mem;
+  VkImageView depth_image_view;
+  lji_gfx_Buffer vertex_buffer;
   VkCommandPool command_pool;
   VkCommandBuffer command_buffers[MAX_FRAMES_IN_FLIGHT];
   bool initialized;
@@ -35,6 +47,7 @@ static lji_gfx_Context *create_vk_instance(const char *app_name);
 static bool select_physical_device(lji_gfx_Context *ctx);
 static bool create_logical_device(lji_gfx_Context *ctx);
 static bool create_swapchain(lji_gfx_Context *ctx);
+static bool create_depth_attachment(lji_gfx_Context *ctx);
 static bool allocate_command_buffers(lji_gfx_Context *ctx);
 
 lji_gfx_Context *lji_gfx_create_context(const char *app_name)
@@ -52,10 +65,9 @@ bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t w
   ctx->window_width = window_width;
   ctx->window_height = window_height;
   
-  VkQueueFlags queue_flags = VK_QUEUE_GRAPHICS_BIT;
-  queue_flags |= requested_queues; //TODO right now lji_gfx_Queue_Type lines up but should not rely on this
-  ctx->requested_queues = queue_flags;
-
+  VkQueueFlags queue_flags = convert_queue_flags(requested_queues);
+  ctx->requested_queues = queue_flags | VK_QUEUE_GRAPHICS_BIT;
+  
   if (!select_physical_device(ctx)) {
     fprintf(stderr, "ERROR: Could not find suitable GPU device\n");
     return false;
@@ -67,7 +79,12 @@ bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t w
   }
 
   if (!create_swapchain(ctx)) {
-    fprintf(stderr, "ERROR: Could not create swapchain device\n");
+    fprintf(stderr, "ERROR: Could not create swapchain\n");
+    return false;
+  }
+
+  if (!create_depth_attachment(ctx)) {
+    fprintf(stderr, "ERROR: Could not create depth attachment\n");
     return false;
   }
 
@@ -78,6 +95,12 @@ bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t w
   
   ctx->initialized = true;
   return true;
+}
+
+lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, uint32_t size, uint32_t usage)
+{
+  convert_buffer_flags(usage);
+  return NULL;
 }
 
 void lji_gfx_context_set_window_size(lji_gfx_Context *ctx, const uint32_t width, const uint32_t height)
@@ -103,6 +126,9 @@ void lji_gfx_context_free(lji_gfx_Context *ctx)
 {
   free((void*)ctx->app_name);
   vkDestroyCommandPool(ctx->logical_device, ctx->command_pool, NULL);
+  vkDestroyImageView(ctx->logical_device, ctx->depth_image_view, NULL);
+  vkDestroyImage(ctx->logical_device, ctx->depth_image, NULL);
+  vkFreeMemory(ctx->logical_device, ctx->depth_image_mem, NULL);
   for (uint32_t i = 0; i < ctx->swapchain_image_count; ++i) {
     vkDestroyImageView(ctx->logical_device, ctx->swapchain_image_views[i], NULL);
   }
@@ -112,6 +138,7 @@ void lji_gfx_context_free(lji_gfx_Context *ctx)
   vkDestroyDevice(ctx->logical_device, NULL);
   vkDestroySurfaceKHR(ctx->instance, ctx->surface, NULL);
   vkDestroyInstance(ctx->instance, NULL);
+  free(ctx);
 }
 
 static lji_gfx_Context *create_vk_instance(const char *app_name)
@@ -362,6 +389,79 @@ static bool create_swapchain(lji_gfx_Context *ctx)
   return true;
 }
 
+static bool create_depth_attachment(lji_gfx_Context *ctx)
+{
+  VkFormat depth_format_list[] = {VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT};
+  for(size_t i = 0; i < 2; ++i) {
+    VkFormatProperties2 format_properties = {
+      .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+    };
+    
+    vkGetPhysicalDeviceFormatProperties2(ctx->physical_device, depth_format_list[i], &format_properties);
+    if (format_properties.formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+      ctx->depth_format = depth_format_list[i];
+      break;
+    }
+  }
+
+  VkImageCreateInfo depth_image_create_info = {
+    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    .imageType = VK_IMAGE_TYPE_2D,
+    .format = ctx->depth_format,
+    .extent = {
+      .width = ctx->window_width,
+      .height = ctx->window_height,
+      .depth = 1,
+    },
+    .mipLevels = 1,
+    .arrayLayers = 1,
+    .samples = VK_SAMPLE_COUNT_1_BIT,
+    .tiling = VK_IMAGE_TILING_OPTIMAL,
+    .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+  };
+
+  if(VK_SUCCESS != vkCreateImage(ctx->logical_device, &depth_image_create_info, NULL, &ctx->depth_image)) {
+    fprintf(stderr, "ERROR: Could not create depth image\n");
+    return false;
+  }
+
+  VkMemoryRequirements mem_reqs;
+  vkGetImageMemoryRequirements(ctx->logical_device, ctx->depth_image, &mem_reqs);
+
+  VkMemoryAllocateInfo alloc_info = {
+    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    .allocationSize = mem_reqs.size,
+    .memoryTypeIndex = find_memory(&ctx->physical_device, mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+  };
+
+  if(VK_SUCCESS != vkAllocateMemory(ctx->logical_device, &alloc_info, NULL, &ctx->depth_image_mem)) {
+    fprintf(stderr, "ERROR: Could not allocate depth image memory\n");
+    return false;
+  }
+
+  vkBindImageMemory(ctx->logical_device, ctx->depth_image, ctx->depth_image_mem, 0);
+
+  VkImageViewCreateInfo view_create_info = {
+    .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+    .image = ctx->depth_image,
+    .viewType = VK_IMAGE_VIEW_TYPE_2D,
+    .format = ctx->depth_format,
+    .subresourceRange = {
+      .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+      .levelCount = 1,
+      .layerCount = 1,
+    },
+  };
+
+  if(VK_SUCCESS != vkCreateImageView(ctx->logical_device, &view_create_info, NULL, &ctx->depth_image_view)) {
+    fprintf(stderr, "ERROR: Could not create depth image view\n");
+    return false;
+  }
+
+  return true;
+}
+
 static bool allocate_command_buffers(lji_gfx_Context *ctx)
 {
   VkCommandPoolCreateInfo command_pool_create_info = {
@@ -389,3 +489,15 @@ static bool allocate_command_buffers(lji_gfx_Context *ctx)
   
   return true;
 }
+
+
+
+
+
+
+
+
+
+
+
+

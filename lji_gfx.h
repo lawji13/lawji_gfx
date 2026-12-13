@@ -5,7 +5,7 @@
 
 #ifndef LJI_NO_STRIP
 #define gfx_Context lji_gfx_Context
-#define gfx_Queue lji_gfx_Queue
+#define gfx_Buffer lji_gfx_Buffer
 #define gfx_Queue_Type lji_gfx_Queue_Type
 #define gfx_create_context lji_gfx_create_context
 #define gfx_context_init lji_gfx_context_init
@@ -21,12 +21,21 @@ enum lji_gfx_Queue_Type {
   TRANSFER_QUEUE = 1u << 2,
 };
 
+enum lji_gfx_Buffer_Usage_Type {
+  TRANSFER_SRC          = 1u << 0,
+  TRANSFER_DST          = 1u << 1,
+  VERTEX                = 1u << 2,
+  INDEX                 = 1u << 3,
+  SHADER_DEVICE_ADDRESS = 1u << 4,
+};
+
 typedef struct lji_gfx_Context lji_gfx_Context;
-typedef struct lji_gfx_Queue lji_gfx_Queue;
+typedef struct lji_gfx_Buffer lji_gfx_Buffer;
 
 lji_gfx_Context *lji_gfx_create_context(const char *app_name);
 // The Graphics Context takes ownership of the surface
 bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t window_width, const uint32_t window_height, uint32_t requested_queues);
+lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, uint32_t size, uint32_t usage);
 void lji_gfx_context_set_window_size(lji_gfx_Context *ctx, const uint32_t width, const uint32_t height);
 VkInstance lji_gfx_context_get_vk_instance(const lji_gfx_Context *ctx);
 const char *lji_gfx_context_get_app_name(const gfx_Context *ctx);
