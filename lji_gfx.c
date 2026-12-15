@@ -13,6 +13,7 @@ static const char *validation_layers[] = {"VK_LAYER_KHRONOS_validation"};
 static const char *device_extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME};
 
 struct lji_gfx_Buffer {
+  void *data;
   VkBuffer buffer;
   VkDeviceMemory memory;
   VkBufferUsageFlags usage;
@@ -38,6 +39,9 @@ struct lji_gfx_Context {
   VkFormat depth_format;
   VkDeviceMemory depth_image_mem;
   VkImageView depth_image_view;
+  VkSemaphore img_acquired_semaphores[MAX_FRAMES_IN_FLIGHT];
+  VkSemaphore *rendering_complete_semaphores;
+  VkFence fences[MAX_FRAMES_IN_FLIGHT];
   VkCommandPool command_pool;
   VkCommandBuffer command_buffers[MAX_FRAMES_IN_FLIGHT];
   bool initialized;
@@ -48,6 +52,7 @@ static bool select_physical_device(lji_gfx_Context *ctx);
 static bool create_logical_device(lji_gfx_Context *ctx);
 static bool create_swapchain(lji_gfx_Context *ctx);
 static bool create_depth_attachment(lji_gfx_Context *ctx);
+static bool create_sync_primitives(lji_gfx_Context *ctx);
 static bool allocate_command_buffers(lji_gfx_Context *ctx);
 
 lji_gfx_Context *lji_gfx_create_context(const char *app_name)
@@ -89,6 +94,11 @@ bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t w
     return false;
   }
 
+  if (!create_sync_primitives(ctx)) {
+    fprintf(stderr, "ERROR: Could not create synchronization primitives\n");
+    return false;
+  }
+  
   if (!allocate_command_buffers(ctx)) {
     fprintf(stderr, "ERROR: Could not allocate command buffers\n");
     return false;
@@ -143,22 +153,57 @@ static void create_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
   return;
 }
 
-lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, uint32_t size, uint32_t usage_flags)
+
+static void copy_buffer(lji_gfx_Context *ctx, VkBuffer dst, VkBuffer src, VkDeviceSize size)
+{
+  VkCommandBufferAllocateInfo alloc_info = {
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    .commandPool = ctx->command_pool,
+    .commandBufferCount = 1,
+  };
+
+  VkCommandBuffer command_buffer;
+  vkAllocateCommandBuffers(ctx->logical_device, &alloc_info, &command_buffer);
+
+  VkCommandBufferBeginInfo begin_info = {
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+  };
+
+  vkBeginCommandBuffer(command_buffer, &begin_info);
+
+  VkBufferCopy copy_region = {
+    .size = size,
+  };
+  
+  vkCmdCopyBuffer(command_buffer, src, dst, 1, &copy_region);
+  vkEndCommandBuffer(command_buffer);
+
+  VkSubmitInfo submit_info = {
+    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+    .commandBufferCount = 1,
+    .pCommandBuffers = &command_buffer,
+  };
+  
+  vkQueueSubmit(ctx->queue, 1, &submit_info, VK_NULL_HANDLE);
+  vkQueueWaitIdle(ctx->queue);
+
+  vkFreeCommandBuffers(ctx->logical_device, ctx->command_pool, 1, &command_buffer);
+}
+
+lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, void *data, uint32_t size, uint32_t usage_flags)
 {
   lji_gfx_Buffer *buffer = malloc(sizeof(lji_gfx_Buffer));
-
-  VkBufferUsageFlags vk_usage_flags = convert_buffer_flags(usage_flags);
-  if (usage_flags & VERTEX) {
-    vk_usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-
-  }
   
-  if (usage_flags & INDEX) {
+  VkBufferUsageFlags vk_usage_flags = convert_buffer_flags(usage_flags);
+  if (usage_flags & VERTEX || usage_flags & INDEX) {
     vk_usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
   }
 
-  buffer->usage = vk_usage_flags;
+  buffer->data = data;
   buffer->size = size;
+  buffer->usage = vk_usage_flags;
   create_buffer(ctx, buffer);
   return buffer;
 
@@ -168,6 +213,24 @@ lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, uint32_t siz
   /* } */
 
   /* return NULL; */
+}
+
+bool lji_gfx_context_upload_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
+{
+  lji_gfx_Buffer *staging_buffer = malloc(sizeof(lji_gfx_Buffer));
+  staging_buffer->usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  staging_buffer->size = buffer->size;
+  create_buffer(ctx, staging_buffer);
+
+  void* data;
+  vkMapMemory(ctx->logical_device, staging_buffer->memory, 0, staging_buffer->size, 0, &data);
+  memcpy(data, buffer->data, buffer->size);
+  vkUnmapMemory(ctx->logical_device, staging_buffer->memory);
+
+  copy_buffer(ctx, buffer->buffer, staging_buffer->buffer, staging_buffer->size);
+
+  lji_gfx_context_free_buffer(ctx, staging_buffer);
+  return true;
 }
 
 void lji_gfx_context_free_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
@@ -200,6 +263,14 @@ void lji_gfx_context_free(lji_gfx_Context *ctx)
 {
   free((void*)ctx->app_name);
   vkDestroyCommandPool(ctx->logical_device, ctx->command_pool, NULL);
+  for(uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+    vkDestroySemaphore(ctx->logical_device, ctx->img_acquired_semaphores[i], NULL);
+    vkDestroyFence(ctx->logical_device, ctx->fences[i], NULL);
+  }
+  for(uint32_t i = 0; i < ctx->swapchain_image_count; ++i) {
+    vkDestroySemaphore(ctx->logical_device, ctx->rendering_complete_semaphores[i], NULL);
+  }
+  free(ctx->rendering_complete_semaphores);
   vkDestroyImageView(ctx->logical_device, ctx->depth_image_view, NULL);
   vkDestroyImage(ctx->logical_device, ctx->depth_image, NULL);
   vkFreeMemory(ctx->logical_device, ctx->depth_image_mem, NULL);
@@ -537,6 +608,36 @@ static bool create_depth_attachment(lji_gfx_Context *ctx)
   return true;
 }
 
+static bool create_sync_primitives(lji_gfx_Context *ctx)
+{
+  VkSemaphoreCreateInfo semaphore_create_info = {
+    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+  };
+  
+  VkFenceCreateInfo fence_create_info = {
+    .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+    .flags = VK_FENCE_CREATE_SIGNALED_BIT,
+  };
+
+  for(uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+    if(VK_SUCCESS != vkCreateSemaphore(ctx->logical_device, &semaphore_create_info, NULL, &ctx->img_acquired_semaphores[i]) ||
+       VK_SUCCESS != vkCreateFence(ctx->logical_device, &fence_create_info, NULL, &ctx->fences[i])) {
+      fprintf(stderr, "ERROR: Could not create sync objects for frame %u\n", i);
+      return false;
+    }
+  }
+
+  ctx->rendering_complete_semaphores = malloc(sizeof(VkSemaphore) * ctx->swapchain_image_count);
+  for(uint32_t i = 0; i < ctx->swapchain_image_count; ++i) {
+    if(VK_SUCCESS != vkCreateSemaphore(ctx->logical_device, &semaphore_create_info, NULL, &ctx->rendering_complete_semaphores[i])) {
+      fprintf(stderr, "ERROR: Could not create sync objects for image %u\n", i);
+      free(ctx->rendering_complete_semaphores);
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool allocate_command_buffers(lji_gfx_Context *ctx)
 {
   VkCommandPoolCreateInfo command_pool_create_info = {
@@ -564,15 +665,3 @@ static bool allocate_command_buffers(lji_gfx_Context *ctx)
   
   return true;
 }
-
-
-
-
-
-
-
-
-
-
-
-

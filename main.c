@@ -30,7 +30,7 @@ int main(int, char **)
   create_window();
 
   gfx_Context *ctx = gfx_create_context(app_name);
-  if(!ctx) {
+  if (!ctx) {
     return 1;
   }
   printf("%p\napp_name: %s\n", ctx, gfx_context_get_app_name(ctx));
@@ -40,7 +40,13 @@ int main(int, char **)
   float triangle[] = {-0.5f, -0.5f, 0.0f,
                       0.5f, -0.5f, 0.0f,
                       0.0f, 0.5f, 0.0f};
-  lji_gfx_Buffer *vertex_buffer = gfx_context_create_buffer(ctx, sizeof(triangle), VERTEX);
+
+  lji_gfx_Buffer *vertex_buffer = gfx_context_create_buffer(ctx, triangle, sizeof(triangle), VERTEX);
+  if (!vertex_buffer) {
+    return 1;
+  }
+
+  gfx_context_upload_buffer(ctx, vertex_buffer);
 
   gfx_context_free_buffer(ctx, vertex_buffer);
   gfx_context_free(ctx);
