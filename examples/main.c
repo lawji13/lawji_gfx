@@ -1,4 +1,4 @@
-#include "lji_gfx.h"
+#include "../lji_gfx.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
