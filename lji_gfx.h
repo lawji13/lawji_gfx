@@ -2,13 +2,17 @@
 #define LJI_GFX_H
 
 #include <vulkan/vulkan.h>
+#include <stdint.h>
 
 #ifndef LJI_NO_STRIP
 #define gfx_Context lji_gfx_Context
+#define gfx_Pipeline lji_gfx_Pipeline
 #define gfx_Buffer lji_gfx_Buffer
 #define gfx_Queue_Type lji_gfx_Queue_Type
 #define gfx_create_context lji_gfx_create_context
 #define gfx_context_init lji_gfx_context_init
+#define gfx_context_create_pipeline lji_gfx_context_create_pipeline
+#define gfx_context_free_pipeline lji_gfx_context_free_pipeline
 #define gfx_context_create_buffer lji_gfx_context_create_buffer
 #define gfx_context_upload_buffer lji_gfx_context_upload_buffer
 #define gfx_context_free_buffer lji_gfx_context_free_buffer
@@ -31,11 +35,14 @@ enum lji_gfx_Buffer_Usage_Type {
 };
 
 typedef struct lji_gfx_Context lji_gfx_Context;
+typedef struct lji_gfx_Pipeline lji_gfx_Pipeline;
 typedef struct lji_gfx_Buffer lji_gfx_Buffer;
 
 lji_gfx_Context *lji_gfx_create_context(const char *app_name);
 // The Graphics Context takes ownership of the surface
 bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t window_width, const uint32_t window_height, uint32_t requested_queues);
+lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, const uint32_t *vertex_shader_source, const size_t vertex_shader_source_size, const uint32_t *fragment_shader_source, const size_t fragment_shader_source_size);
+void lji_gfx_context_free_pipeline(lji_gfx_Context *ctx, lji_gfx_Pipeline *pipeline);
 lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, void *data, uint32_t size, uint32_t usage_flags);
 bool lji_gfx_context_upload_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer);
 void lji_gfx_context_free_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer);

@@ -11,14 +11,7 @@
 static const char *validation_layers[] = {"VK_LAYER_KHRONOS_validation"};
 #endif
 static const char *device_extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME};
-
-struct lji_gfx_Buffer {
-  void *data;
-  VkBuffer buffer;
-  VkDeviceMemory memory;
-  VkBufferUsageFlags usage;
-  uint32_t size;
-};
+static const VkFormat image_format = VK_FORMAT_B8G8R8A8_SRGB;
 
 struct lji_gfx_Context {
   const char *app_name;
@@ -47,6 +40,19 @@ struct lji_gfx_Context {
   bool initialized;
 };
 
+struct lji_gfx_Pipeline {
+  VkPipeline pipeline;
+  VkPipelineLayout pipeline_layout;
+};
+
+struct lji_gfx_Buffer {
+  void *data;
+  VkBuffer buffer;
+  VkDeviceMemory memory;
+  VkBufferUsageFlags usage;
+  uint32_t size;
+};
+
 static lji_gfx_Context *create_vk_instance(const char *app_name);
 static bool select_physical_device(lji_gfx_Context *ctx);
 static bool create_logical_device(lji_gfx_Context *ctx);
@@ -54,6 +60,8 @@ static bool create_swapchain(lji_gfx_Context *ctx);
 static bool create_depth_attachment(lji_gfx_Context *ctx);
 static bool create_sync_primitives(lji_gfx_Context *ctx);
 static bool allocate_command_buffers(lji_gfx_Context *ctx);
+static void create_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer);
+static void copy_buffer(lji_gfx_Context *ctx, VkBuffer dst, VkBuffer src, VkDeviceSize size);
 
 lji_gfx_Context *lji_gfx_create_context(const char *app_name)
 {
@@ -108,88 +116,164 @@ bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t w
   return true;
 }
 
-static void create_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
+lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, const uint32_t *vertex_shader_source, const size_t vertex_shader_source_size, const uint32_t *fragment_shader_source, const size_t fragment_shader_source_size)
 {
-  VkBufferCreateInfo buffer_create_info = {
-    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-    .size = buffer->size,
-    .usage = buffer->usage,
+
+  lji_gfx_Pipeline *pipeline = malloc(sizeof(lji_gfx_Pipeline));
+  
+  VkPipelineLayoutCreateInfo pipeline_layout_create_info = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+    .setLayoutCount = 0,
+  };
+  
+	if (VK_SUCCESS != vkCreatePipelineLayout(ctx->logical_device, &pipeline_layout_create_info, NULL, &pipeline->pipeline_layout)) {
+    fprintf(stderr, "ERROR: Could not create pipeline layout\n");
+    free(pipeline);
+    return NULL;
+  }
+
+  VkShaderModuleCreateInfo create_info = {
+    .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+    .codeSize = vertex_shader_source_size,
+    .pCode = vertex_shader_source,
   };
 
-  if (VK_SUCCESS != vkCreateBuffer(ctx->logical_device, &buffer_create_info, NULL, &buffer->buffer)) {
-    fprintf(stderr, "ERROR: Failed to create buffer\n");
-    free(buffer);
-    buffer = NULL;
-    return;
+  VkShaderModule vert_module;
+  if(VK_SUCCESS != vkCreateShaderModule(ctx->logical_device, &create_info, NULL, &vert_module)) {
+    fprintf(stderr, "ERROR: Could not create vertex shader module\n");
+    free(pipeline);
+    exit(1);
+  }
+
+  create_info.codeSize = fragment_shader_source_size;
+  create_info.pCode = fragment_shader_source;
+
+  VkShaderModule frag_module;
+  if(VK_SUCCESS != vkCreateShaderModule(ctx->logical_device, &create_info, NULL, &frag_module)) {
+    fprintf(stderr, "ERROR: Could not create fragment shader module\n");
+    free(pipeline);
+    exit(1);
   }
   
-  VkMemoryRequirements mem_reqs;
-  vkGetBufferMemoryRequirements(ctx->logical_device, buffer->buffer, &mem_reqs);
-
-  VkMemoryPropertyFlagBits mem_flags = 0;
-  if (buffer->usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT || buffer->usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) {
-    mem_flags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-  }
-  else {
-    mem_flags |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-  }
-
-  VkMemoryAllocateInfo alloc_info = {
-    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-    .allocationSize = mem_reqs.size,
-    .memoryTypeIndex = find_memory(&ctx->physical_device, mem_reqs.memoryTypeBits, mem_flags),
+	VkPipelineShaderStageCreateInfo shader_stage_create_info[] = {
+		{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      .stage = VK_SHADER_STAGE_VERTEX_BIT,
+      .module = vert_module,
+      .pName = "main"
+    },
+		{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+      .module = frag_module,
+      .pName = "main"
+    }};
+  
+	VkVertexInputBindingDescription vertex_binding_desc = {
+    .binding = 0,
+    .stride = sizeof(float) * 3,
+    .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
   };
 
-  if (VK_SUCCESS != vkAllocateMemory(ctx->logical_device, &alloc_info, NULL, &buffer->memory)) {
-    fprintf(stderr, "ERROR: Failed to allocate buffer memory\n");
-    vkDestroyBuffer(ctx->logical_device, buffer->buffer, NULL); 
-    free(buffer);
-    buffer = NULL;
-    return;
-  }
+  VkVertexInputAttributeDescription vertex_attribs_desc[] = {
+		{
+      .location = 0,
+      .binding = 0,
+      .format = VK_FORMAT_R32G32B32_SFLOAT
+    }};
   
-  vkBindBufferMemory(ctx->logical_device, buffer->buffer, buffer->memory, 0);
+	VkPipelineVertexInputStateCreateInfo vertex_input_state_create_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+		.vertexBindingDescriptionCount = 1,
+		.pVertexBindingDescriptions = &vertex_binding_desc,
+		.vertexAttributeDescriptionCount = (uint32_t) (sizeof(vertex_attribs_desc)/sizeof(vertex_attribs_desc[0])),
+		.pVertexAttributeDescriptions = vertex_attribs_desc,
+	};
 
-  return;
+  VkPipelineInputAssemblyStateCreateInfo pipeline_input_assembly_state_create_info = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+    .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+  };
+
+  VkDynamicState dynamic_states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};  
+  VkPipelineDynamicStateCreateInfo dynamic_state_create_info = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+    .dynamicStateCount = 2,
+    .pDynamicStates = dynamic_states,
+  };
+
+  VkPipelineViewportStateCreateInfo viewport_state_create_info = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+    .viewportCount = 1,
+    .scissorCount = 1
+  };
+    
+  VkPipelineRasterizationStateCreateInfo rasterization_state_create_info = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+    .lineWidth = 1.0f,
+  };
+
+  VkPipelineMultisampleStateCreateInfo multisample_state_create_info = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+    .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+  };
+
+  VkPipelineDepthStencilStateCreateInfo depth_stencil_state = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+    .depthTestEnable = VK_TRUE,
+    .depthWriteEnable = VK_TRUE,
+    .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+  };
+
+  VkPipelineColorBlendAttachmentState blend_attachment_state = {
+    .colorWriteMask = 0xF,
+  };
+    
+  VkPipelineColorBlendStateCreateInfo color_blend_state_create_info = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+    .attachmentCount = 1,
+    .pAttachments = &blend_attachment_state,
+  };
+
+  VkPipelineRenderingCreateInfo rendering_create_info = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    .colorAttachmentCount = 1,
+    .pColorAttachmentFormats = &image_format,
+    .depthAttachmentFormat = ctx->depth_format,
+  };
+
+  VkGraphicsPipelineCreateInfo pipeline_create_info = {
+    .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+    .pNext = &rendering_create_info,
+    .stageCount = 2,
+    .pStages = shader_stage_create_info,
+    .pVertexInputState = &vertex_input_state_create_info,
+    .pInputAssemblyState = &pipeline_input_assembly_state_create_info,
+    .pViewportState = &viewport_state_create_info,
+    .pRasterizationState = &rasterization_state_create_info,
+    .pMultisampleState = &multisample_state_create_info,
+    .pDepthStencilState = &depth_stencil_state,
+    .pColorBlendState = &color_blend_state_create_info,
+    .layout = pipeline->pipeline_layout,
+    .pDynamicState = &dynamic_state_create_info,
+  };
+  
+  if(VK_SUCCESS != vkCreateGraphicsPipelines(ctx->logical_device, NULL, 1, &pipeline_create_info, NULL, &pipeline->pipeline)) {
+    fprintf(stderr, "ERROR: Could not create graphics pipeline\n");
+    free(pipeline);
+    return NULL;
+  }
+
+  vkDestroyShaderModule(ctx->logical_device, frag_module, NULL);
+  vkDestroyShaderModule(ctx->logical_device, vert_module, NULL);
+  return pipeline;
 }
 
-
-static void copy_buffer(lji_gfx_Context *ctx, VkBuffer dst, VkBuffer src, VkDeviceSize size)
+void lji_gfx_context_free_pipeline(lji_gfx_Context *ctx, lji_gfx_Pipeline *pipeline)
 {
-  VkCommandBufferAllocateInfo alloc_info = {
-    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-    .commandPool = ctx->command_pool,
-    .commandBufferCount = 1,
-  };
-
-  VkCommandBuffer command_buffer;
-  vkAllocateCommandBuffers(ctx->logical_device, &alloc_info, &command_buffer);
-
-  VkCommandBufferBeginInfo begin_info = {
-    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-  };
-
-  vkBeginCommandBuffer(command_buffer, &begin_info);
-
-  VkBufferCopy copy_region = {
-    .size = size,
-  };
-  
-  vkCmdCopyBuffer(command_buffer, src, dst, 1, &copy_region);
-  vkEndCommandBuffer(command_buffer);
-
-  VkSubmitInfo submit_info = {
-    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-    .commandBufferCount = 1,
-    .pCommandBuffers = &command_buffer,
-  };
-  
-  vkQueueSubmit(ctx->queue, 1, &submit_info, VK_NULL_HANDLE);
-  vkQueueWaitIdle(ctx->queue);
-
-  vkFreeCommandBuffers(ctx->logical_device, ctx->command_pool, 1, &command_buffer);
+  vkDestroyPipeline(ctx->logical_device, pipeline->pipeline, NULL);
+  vkDestroyPipelineLayout(ctx->logical_device, pipeline->pipeline_layout, NULL);
+  free(pipeline);
 }
 
 lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, void *data, uint32_t size, uint32_t usage_flags)
@@ -486,7 +570,6 @@ static bool create_swapchain(lji_gfx_Context *ctx)
     };
   }
 
-  const VkFormat image_format = VK_FORMAT_B8G8R8A8_SRGB;
   VkSwapchainCreateInfoKHR swapchain_create_info = {
     .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
     .surface = ctx->surface,
@@ -664,4 +747,88 @@ static bool allocate_command_buffers(lji_gfx_Context *ctx)
   }
   
   return true;
+}
+
+static void create_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
+{
+  VkBufferCreateInfo buffer_create_info = {
+    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+    .size = buffer->size,
+    .usage = buffer->usage,
+  };
+
+  if (VK_SUCCESS != vkCreateBuffer(ctx->logical_device, &buffer_create_info, NULL, &buffer->buffer)) {
+    fprintf(stderr, "ERROR: Failed to create buffer\n");
+    free(buffer);
+    buffer = NULL;
+    return;
+  }
+  
+  VkMemoryRequirements mem_reqs;
+  vkGetBufferMemoryRequirements(ctx->logical_device, buffer->buffer, &mem_reqs);
+
+  VkMemoryPropertyFlagBits mem_flags = 0;
+  if (buffer->usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT || buffer->usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) {
+    mem_flags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+  }
+  else {
+    mem_flags |= VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  }
+
+  VkMemoryAllocateInfo alloc_info = {
+    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    .allocationSize = mem_reqs.size,
+    .memoryTypeIndex = find_memory(&ctx->physical_device, mem_reqs.memoryTypeBits, mem_flags),
+  };
+
+  if (VK_SUCCESS != vkAllocateMemory(ctx->logical_device, &alloc_info, NULL, &buffer->memory)) {
+    fprintf(stderr, "ERROR: Failed to allocate buffer memory\n");
+    vkDestroyBuffer(ctx->logical_device, buffer->buffer, NULL); 
+    free(buffer);
+    buffer = NULL;
+    return;
+  }
+  
+  vkBindBufferMemory(ctx->logical_device, buffer->buffer, buffer->memory, 0);
+
+  return;
+}
+
+
+static void copy_buffer(lji_gfx_Context *ctx, VkBuffer dst, VkBuffer src, VkDeviceSize size)
+{
+  VkCommandBufferAllocateInfo alloc_info = {
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    .commandPool = ctx->command_pool,
+    .commandBufferCount = 1,
+  };
+
+  VkCommandBuffer command_buffer;
+  vkAllocateCommandBuffers(ctx->logical_device, &alloc_info, &command_buffer);
+
+  VkCommandBufferBeginInfo begin_info = {
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+  };
+
+  vkBeginCommandBuffer(command_buffer, &begin_info);
+
+  VkBufferCopy copy_region = {
+    .size = size,
+  };
+  
+  vkCmdCopyBuffer(command_buffer, src, dst, 1, &copy_region);
+  vkEndCommandBuffer(command_buffer);
+
+  VkSubmitInfo submit_info = {
+    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+    .commandBufferCount = 1,
+    .pCommandBuffers = &command_buffer,
+  };
+  
+  vkQueueSubmit(ctx->queue, 1, &submit_info, VK_NULL_HANDLE);
+  vkQueueWaitIdle(ctx->queue);
+
+  vkFreeCommandBuffers(ctx->logical_device, ctx->command_pool, 1, &command_buffer);
 }

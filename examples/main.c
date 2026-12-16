@@ -1,4 +1,5 @@
 #include "../lji_gfx.h"
+#include "util.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -25,6 +26,7 @@ static void create_window()
   SDL_SetWindowRelativeMouseMode(window, true);
 }
 
+
 int main(int, char **)
 {
   create_window();
@@ -41,13 +43,38 @@ int main(int, char **)
                       0.5f, -0.5f, 0.0f,
                       0.0f, 0.5f, 0.0f};
 
-  lji_gfx_Buffer *vertex_buffer = gfx_context_create_buffer(ctx, triangle, sizeof(triangle), VERTEX);
+  gfx_Buffer *vertex_buffer = gfx_context_create_buffer(ctx, triangle, sizeof(triangle), VERTEX);
   if (!vertex_buffer) {
     return 1;
   }
 
   gfx_context_upload_buffer(ctx, vertex_buffer);
 
+  FileInfo vert_source = get_file_info("./examples/shaders/vert.spv");
+  FileInfo frag_source = get_file_info("./examples/shaders/frag.spv");
+  
+  gfx_Pipeline *pipeline = lji_gfx_context_create_pipeline(ctx, (const uint32_t *)vert_source.content, vert_source.size, (const uint32_t *) frag_source.content, frag_source.size);
+
+
+  bool quit = false;
+
+  while(!quit) {
+
+    SDL_Event event;
+    while(SDL_PollEvent(&event)) {
+      switch(event.type) {
+      case SDL_EVENT_QUIT:
+        quit = true;
+        break;
+      default:
+        continue;
+      }
+    }
+  }
+
+  free(vert_source.content);
+  free(frag_source.content);
+  gfx_context_free_pipeline(ctx, pipeline);
   gfx_context_free_buffer(ctx, vertex_buffer);
   gfx_context_free(ctx);
 
