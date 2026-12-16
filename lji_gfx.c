@@ -126,7 +126,7 @@ lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, const ui
     .setLayoutCount = 0,
   };
   
-	if (VK_SUCCESS != vkCreatePipelineLayout(ctx->logical_device, &pipeline_layout_create_info, NULL, &pipeline->pipeline_layout)) {
+  if (VK_SUCCESS != vkCreatePipelineLayout(ctx->logical_device, &pipeline_layout_create_info, NULL, &pipeline->pipeline_layout)) {
     fprintf(stderr, "ERROR: Could not create pipeline layout\n");
     free(pipeline);
     return NULL;
@@ -155,40 +155,40 @@ lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, const ui
     exit(1);
   }
   
-	VkPipelineShaderStageCreateInfo shader_stage_create_info[] = {
-		{
+  VkPipelineShaderStageCreateInfo shader_stage_create_info[] = {
+    {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
       .stage = VK_SHADER_STAGE_VERTEX_BIT,
       .module = vert_module,
       .pName = "main"
     },
-		{
+    {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
       .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
       .module = frag_module,
       .pName = "main"
     }};
   
-	VkVertexInputBindingDescription vertex_binding_desc = {
+  VkVertexInputBindingDescription vertex_binding_desc = {
     .binding = 0,
     .stride = sizeof(float) * 3,
     .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
   };
 
   VkVertexInputAttributeDescription vertex_attribs_desc[] = {
-		{
+    {
       .location = 0,
       .binding = 0,
       .format = VK_FORMAT_R32G32B32_SFLOAT
     }};
   
-	VkPipelineVertexInputStateCreateInfo vertex_input_state_create_info = {
-		.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-		.vertexBindingDescriptionCount = 1,
-		.pVertexBindingDescriptions = &vertex_binding_desc,
-		.vertexAttributeDescriptionCount = (uint32_t) (sizeof(vertex_attribs_desc)/sizeof(vertex_attribs_desc[0])),
-		.pVertexAttributeDescriptions = vertex_attribs_desc,
-	};
+  VkPipelineVertexInputStateCreateInfo vertex_input_state_create_info = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+    .vertexBindingDescriptionCount = 1,
+    .pVertexBindingDescriptions = &vertex_binding_desc,
+    .vertexAttributeDescriptionCount = (uint32_t) (sizeof(vertex_attribs_desc)/sizeof(vertex_attribs_desc[0])),
+    .pVertexAttributeDescriptions = vertex_attribs_desc,
+  };
 
   VkPipelineInputAssemblyStateCreateInfo pipeline_input_assembly_state_create_info = {
     .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
