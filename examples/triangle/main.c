@@ -39,11 +39,11 @@ int main(int, char **)
 
   gfx_context_init(ctx, surface, window_width, window_height, GRAPHICS_QUEUE | COMPUTE_QUEUE);
 
-  float triangle[] = {0.0f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f,
+  const float triangle[] = {0.0f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f,
                       0.5f,  0.5f, 0.0f, 0.0f, 1.0f, 0.0f,
                       -0.5f, 0.5f, 0.0f, 0.0f, 0.0f, 1.0f};
 
-  gfx_Buffer *vertex_buffer = gfx_context_create_buffer(ctx, triangle, sizeof(triangle), VERTEX);
+  gfx_Buffer *vertex_buffer = gfx_context_create_buffer(ctx, triangle, sizeof(triangle), VERTEX_BUFFER_TYPE);
   if (!vertex_buffer) {
     return 1;
   }
@@ -52,8 +52,46 @@ int main(int, char **)
 
   FileInfo vert_source = get_file_info("./shaders/vert.spv");
   FileInfo frag_source = get_file_info("./shaders/frag.spv");
+
+
+  gfx_Vertex_Attribute_Desc vertex_attribute_desc[] = {
+    {.binding = 0,
+     .location = 0,
+     .format = THREE_FLOATS,
+     .offset = 0,
+    },
+    {.binding = 0,
+     .location = 1,
+     .format = THREE_FLOATS,
+     .offset = sizeof(float) * 3,
+    }
+  };
+
+  gfx_Shader_Desc shader_descs[] = {
+    {
+      .type = VERTEX_SHADER_TYPE,
+      .entry_point = "main",
+      .shader_src = (uint32_t *) vert_source.content,
+      .shader_size = vert_source.size,
+    },
+    {
+      .type = FRAGMENT_SHADER_TYPE,
+      .entry_point = "main",
+      .shader_src = (uint32_t *) frag_source.content,
+      .shader_size = frag_source.size,
+    },
+  };
+
+  gfx_Pipeline_Create_Info pipeline_create_info = {
+    .shader_descs = shader_descs,
+    .shader_count = 2,
+    .vertex_stride = sizeof(float) * 6,
+    .vertex_attr_desc = &vertex_attribute_desc[0],
+    .vertex_attr_desc_count = 2,
+    .use_push_constant = false,
+  };
   
-  gfx_Pipeline *pipeline = lji_gfx_context_create_pipeline(ctx, (const uint32_t *)vert_source.content, vert_source.size, (const uint32_t *) frag_source.content, frag_source.size);
+  gfx_Pipeline *pipeline = lji_gfx_context_create_pipeline(ctx, &pipeline_create_info);
 
   bool quit = false;
 

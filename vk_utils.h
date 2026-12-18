@@ -33,10 +33,10 @@ static inline VkBufferUsageFlags convert_buffer_flags(uint32_t flags)
   for (uint32_t i = 0; i < 32; ++i) {
     if (!(flags & (1u << i))) { continue; }
     switch (1u << i) {
-    case VERTEX:
+    case VERTEX_BUFFER_TYPE:
       vk_flags |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
       break;
-    case INDEX:
+    case INDEX_BUFFER_TYPE:
       vk_flags = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
       break;
     case SHADER_DEVICE_ADDRESS:

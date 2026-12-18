@@ -51,7 +51,7 @@ struct lji_gfx_Pipeline {
 };
 
 struct lji_gfx_Buffer {
-  void *data;
+  const void *data;
   VkBuffer buffer;
   VkDeviceMemory memory;
   VkBufferUsageFlags usage;
@@ -136,9 +136,8 @@ bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t w
   return true;
 }
 
-lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, const uint32_t *vertex_shader_source, const size_t vertex_shader_source_size, const uint32_t *fragment_shader_source, const size_t fragment_shader_source_size)
+lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, lji_gfx_Pipeline_Create_Info *gfx_pipeline_create_info)
 {
-
   lji_gfx_Pipeline *pipeline = malloc(sizeof(lji_gfx_Pipeline));
   
   VkPipelineLayoutCreateInfo pipeline_layout_create_info = {
@@ -152,68 +151,81 @@ lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, const ui
     return NULL;
   }
 
-  VkShaderModuleCreateInfo create_info = {
-    .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-    .codeSize = vertex_shader_source_size,
-    .pCode = vertex_shader_source,
-  };
+  uint32_t shader_count = gfx_pipeline_create_info->shader_count;
+  VkPipelineShaderStageCreateInfo shader_stage_create_info[shader_count] = {};
+  VkShaderModule shader_modules[shader_count] = {};
 
-  VkShaderModule vert_module;
-  if(VK_SUCCESS != vkCreateShaderModule(ctx->logical_device, &create_info, NULL, &vert_module)) {
-    fprintf(stderr, "ERROR: Could not create vertex shader module\n");
-    free(pipeline);
-    exit(1);
-  }
+  for (uint32_t i = 0; i < shader_count; ++i) {
+    VkShaderModuleCreateInfo module_create_info = {
+      .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+      .codeSize = gfx_pipeline_create_info->shader_descs[i].shader_size,
+      .pCode = gfx_pipeline_create_info->shader_descs[i].shader_src,
+    };
 
-  create_info.codeSize = fragment_shader_source_size;
-  create_info.pCode = fragment_shader_source;
-
-  VkShaderModule frag_module;
-  if(VK_SUCCESS != vkCreateShaderModule(ctx->logical_device, &create_info, NULL, &frag_module)) {
-    fprintf(stderr, "ERROR: Could not create fragment shader module\n");
-    free(pipeline);
-    exit(1);
+    if(VK_SUCCESS != vkCreateShaderModule(ctx->logical_device, &module_create_info, NULL, &shader_modules[i])) {
+      fprintf(stderr, "ERROR: Could not create shader module\n");
+      free(pipeline);
+      return NULL;
+    }
+    
+    VkShaderStageFlagBits stage = 0;
+    switch (gfx_pipeline_create_info->shader_descs[i].type) {
+    case VERTEX_SHADER_TYPE:
+      stage = VK_SHADER_STAGE_VERTEX_BIT;
+      break;
+    case FRAGMENT_SHADER_TYPE:
+      stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+      break;
+    default:
+      fprintf(stderr, "WARNING: Unsupported shader stage\n");
+      continue;
+    }
+    shader_stage_create_info[i] = (VkPipelineShaderStageCreateInfo) {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      .stage = stage,
+      .module = shader_modules[i],
+      .pName = gfx_pipeline_create_info->shader_descs[i].entry_point,
+    };
   }
   
-  VkPipelineShaderStageCreateInfo shader_stage_create_info[] = {
-    {
-      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-      .stage = VK_SHADER_STAGE_VERTEX_BIT,
-      .module = vert_module,
-      .pName = "main"
-    },
-    {
-      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-      .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-      .module = frag_module,
-      .pName = "main"
-    }};
-  
+  uint32_t vertex_attr_desc_count = gfx_pipeline_create_info->vertex_attr_desc_count;
+  VkVertexInputAttributeDescription vertex_attribs_desc[vertex_attr_desc_count] = {};
+  for (uint32_t i = 0; i < vertex_attr_desc_count; ++i) {
+
+    VkFormat format;
+    switch (gfx_pipeline_create_info->vertex_attr_desc[i].format) {
+    case ONE_FLOAT:
+      format = VK_FORMAT_R32_SFLOAT;
+      break;
+    case TWO_FLOATS:
+      format = VK_FORMAT_R32G32_SFLOAT;
+      break;
+    case THREE_FLOATS:
+      format = VK_FORMAT_R32G32B32_SFLOAT;
+      break;
+    default:
+      fprintf(stderr, "WARNING: Unsupported vertex format\n");
+      continue;
+    }
+    vertex_attribs_desc[i] = (VkVertexInputAttributeDescription) {
+      .binding = gfx_pipeline_create_info->vertex_attr_desc[i].binding,
+      .location = gfx_pipeline_create_info->vertex_attr_desc[i].location,
+      .offset = gfx_pipeline_create_info->vertex_attr_desc[i].offset,
+      .format = format,
+    };
+  }
+
   VkVertexInputBindingDescription vertex_binding_desc = {
     .binding = 0,
-    .stride = sizeof(float) * 6,
+    .stride = gfx_pipeline_create_info->vertex_stride,
     .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
   };
 
-  VkVertexInputAttributeDescription vertex_attribs_desc[] = {
-    {
-      .location = 0,
-      .binding = 0,
-      .format = VK_FORMAT_R32G32B32_SFLOAT,
-      .offset = 0,
-    },
-    {
-      .location = 1,
-      .binding = 0,
-      .format = VK_FORMAT_R32G32B32_SFLOAT,
-      .offset = sizeof(float) * 3,
-    }};
-  
   VkPipelineVertexInputStateCreateInfo vertex_input_state_create_info = {
     .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
     .vertexBindingDescriptionCount = 1,
     .pVertexBindingDescriptions = &vertex_binding_desc,
-    .vertexAttributeDescriptionCount = (uint32_t) (sizeof(vertex_attribs_desc)/sizeof(vertex_attribs_desc[0])),
+    .vertexAttributeDescriptionCount = gfx_pipeline_create_info->vertex_attr_desc_count,
     .pVertexAttributeDescriptions = vertex_attribs_desc,
   };
 
@@ -291,8 +303,9 @@ lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, const ui
     return NULL;
   }
 
-  vkDestroyShaderModule(ctx->logical_device, frag_module, NULL);
-  vkDestroyShaderModule(ctx->logical_device, vert_module, NULL);
+  for (uint32_t i = 0; i < shader_count; ++i) {
+    vkDestroyShaderModule(ctx->logical_device, shader_modules[i], NULL);
+  }
   return pipeline;
 }
 
@@ -303,12 +316,12 @@ void lji_gfx_context_free_pipeline(lji_gfx_Context *ctx, lji_gfx_Pipeline *pipel
   free(pipeline);
 }
 
-lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, void *data, uint32_t size, uint32_t usage_flags)
+lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, const void *data, const uint32_t size, const uint32_t usage_flags)
 {
   lji_gfx_Buffer *buffer = malloc(sizeof(lji_gfx_Buffer));
   
   VkBufferUsageFlags vk_usage_flags = convert_buffer_flags(usage_flags);
-  if (usage_flags & VERTEX || usage_flags & INDEX) {
+  if (usage_flags & VERTEX_BUFFER_TYPE || usage_flags & INDEX_BUFFER_TYPE) {
     vk_usage_flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
   }
 
