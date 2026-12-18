@@ -40,6 +40,9 @@ struct lji_gfx_Context {
   uint32_t frame_index;
   uint32_t image_index;
   bool initialized;
+#ifdef _DEBUG
+  VkDebugUtilsMessengerEXT debug_utils_messenger;
+#endif
 };
 
 struct lji_gfx_Pipeline {
@@ -71,6 +74,13 @@ static void transition_image_layout(VkCommandBuffer cb, VkImage image,
                                     VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
                                     VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access,
                                     VkImageAspectFlagBits aspect_mask);
+
+#ifdef _DEBUG
+VKAPI_ATTR VkBool32 VKAPI_CALL debug_utils_messenger_callback(VkDebugUtilsMessageSeverityFlagBitsEXT message_severity,
+                                                              VkDebugUtilsMessageTypeFlagsEXT message_type,
+                                                              const VkDebugUtilsMessengerCallbackDataEXT *callback_data,
+                                                              void *user_data);
+#endif
   
 lji_gfx_Context *lji_gfx_create_context(const char *app_name)
 {
@@ -568,6 +578,16 @@ void lji_gfx_context_free(lji_gfx_Context *ctx)
   vkDestroySwapchainKHR(ctx->logical_device, ctx->swapchain, NULL);
   vkDestroyDevice(ctx->logical_device, NULL);
   vkDestroySurfaceKHR(ctx->instance, ctx->surface, NULL);
+#ifdef _DEBUG
+  if (VK_NULL_HANDLE != ctx->debug_utils_messenger) {
+    PFN_vkDestroyDebugUtilsMessengerEXT destroy_debug_utils_messenger = (PFN_vkDestroyDebugUtilsMessengerEXT)
+      vkGetInstanceProcAddr(ctx->instance, "vkDestroyDebugUtilsMessengerEXT");
+
+    if (NULL != destroy_debug_utils_messenger) {
+      destroy_debug_utils_messenger(ctx->instance, ctx->debug_utils_messenger, NULL);
+    }
+  }
+#endif
   vkDestroyInstance(ctx->instance, NULL);
   free(ctx);
 }
@@ -586,10 +606,29 @@ static lji_gfx_Context *create_vk_instance(const char *app_name)
   const char *extension_names[instance_extensions_count];
   vkEnumerateInstanceExtensionProperties(NULL, &instance_extensions_count, extension_properties);
 
+#ifdef _DEBUG
+  bool debug_extension = false;
+#endif
+  
   for (size_t i = 0; i < instance_extensions_count; ++i) {
-    extension_names[i] = strdup(extension_properties[i].extensionName);
+    extension_names[i] = extension_properties[i].extensionName;
+#ifdef _DEBUG
+    if (0 == strcmp(extension_names[i], VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) { debug_extension = true; }
+#endif
   }
 
+#ifdef _DEBUG
+  VkDebugUtilsMessengerCreateInfoEXT debug_utils_create_info = {0};
+  if (debug_extension) {
+    debug_utils_create_info.sType =VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+    debug_utils_create_info.pNext = NULL;
+    debug_utils_create_info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
+    debug_utils_create_info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
+    debug_utils_create_info.pfnUserCallback = debug_utils_messenger_callback;
+  }
+
+#endif
+ 
   VkInstanceCreateInfo instance_create_info = {
     .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
     .pApplicationInfo = &app_info,
@@ -600,6 +639,12 @@ static lji_gfx_Context *create_vk_instance(const char *app_name)
     .ppEnabledLayerNames = validation_layers,
 #endif
   };
+  
+#ifdef _DEBUG
+  if (debug_extension) {
+    instance_create_info.pNext = &debug_utils_create_info;
+  }
+#endif
 
   lji_gfx_Context *ctx = malloc(sizeof(struct lji_gfx_Context));
   if(VK_SUCCESS != vkCreateInstance(&instance_create_info, NULL, &ctx->instance)) {
@@ -607,6 +652,19 @@ static lji_gfx_Context *create_vk_instance(const char *app_name)
     free(ctx);
     return NULL;
   }
+
+#ifdef _DEBUG
+  PFN_vkCreateDebugUtilsMessengerEXT create_debug_utils_messenger = (PFN_vkCreateDebugUtilsMessengerEXT)
+    vkGetInstanceProcAddr(ctx->instance, "vkCreateDebugUtilsMessengerEXT");
+
+  if (NULL != create_debug_utils_messenger) {
+    if (VK_SUCCESS != create_debug_utils_messenger(ctx->instance, &debug_utils_create_info, NULL, &ctx->debug_utils_messenger)) {
+      fprintf(stderr, "WARNING: Could not add debug message callback\n");
+      ctx->debug_utils_messenger = VK_NULL_HANDLE;
+    }
+  }
+#endif
+
   ctx->app_name = strdup(app_name);
   ctx->initialized = false;
   return ctx;
@@ -1121,3 +1179,20 @@ static void transition_image_layout(VkCommandBuffer cb, VkImage image,
   vkCmdPipelineBarrier2(cb, &dependency_info);
   
 }
+
+#ifdef _DEBUG
+VKAPI_ATTR VkBool32 VKAPI_CALL debug_utils_messenger_callback(
+                                                              VkDebugUtilsMessageSeverityFlagBitsEXT message_severity,
+                                                              VkDebugUtilsMessageTypeFlagsEXT,
+                                                              const VkDebugUtilsMessengerCallbackDataEXT *callback_data,
+                                                              void *)
+{
+	if (message_severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
+    fprintf(stderr, "WARNING: %s: %d, %s, %s", __func__, callback_data->messageIdNumber, callback_data->pMessageIdName, callback_data->pMessage);
+	}
+	else if (message_severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+    fprintf(stderr, "ERROR: %s: %d, %s, %s", __func__, callback_data->messageIdNumber, callback_data->pMessageIdName, callback_data->pMessage);
+	}
+	return VK_FALSE;
+}
+#endif
