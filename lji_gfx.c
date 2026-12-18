@@ -37,6 +37,8 @@ struct lji_gfx_Context {
   VkFence fences[MAX_FRAMES_IN_FLIGHT];
   VkCommandPool command_pool;
   VkCommandBuffer command_buffers[MAX_FRAMES_IN_FLIGHT];
+  uint32_t frame_index;
+  uint32_t image_index;
   bool initialized;
 };
 
@@ -62,7 +64,14 @@ static bool create_sync_primitives(lji_gfx_Context *ctx);
 static bool allocate_command_buffers(lji_gfx_Context *ctx);
 static void create_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer);
 static void copy_buffer(lji_gfx_Context *ctx, VkBuffer dst, VkBuffer src, VkDeviceSize size);
-
+static void recreate_swapchain(lji_gfx_Context *ctx);
+static void recreate_depth_attachment(lji_gfx_Context *ctx);
+static void transition_image_layout(VkCommandBuffer cb, VkImage image,
+                                    VkImageLayout old_layout, VkImageLayout new_layout,
+                                    VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+                                    VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access,
+                                    VkImageAspectFlagBits aspect_mask);
+  
 lji_gfx_Context *lji_gfx_create_context(const char *app_name)
 {
   return create_vk_instance(app_name);
@@ -78,6 +87,7 @@ bool lji_gfx_context_init(lji_gfx_Context *ctx, VkSurfaceKHR surface, uint32_t w
   ctx->surface = surface;
   ctx->window_width = window_width;
   ctx->window_height = window_height;
+  ctx->frame_index = 0;
   
   VkQueueFlags queue_flags = convert_queue_flags(requested_queues);
   ctx->requested_queues = queue_flags | VK_QUEUE_GRAPHICS_BIT;
@@ -171,7 +181,7 @@ lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, const ui
   
   VkVertexInputBindingDescription vertex_binding_desc = {
     .binding = 0,
-    .stride = sizeof(float) * 3,
+    .stride = sizeof(float) * 6,
     .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
   };
 
@@ -179,7 +189,14 @@ lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, const ui
     {
       .location = 0,
       .binding = 0,
-      .format = VK_FORMAT_R32G32B32_SFLOAT
+      .format = VK_FORMAT_R32G32B32_SFLOAT,
+      .offset = 0,
+    },
+    {
+      .location = 1,
+      .binding = 0,
+      .format = VK_FORMAT_R32G32B32_SFLOAT,
+      .offset = sizeof(float) * 3,
     }};
   
   VkPipelineVertexInputStateCreateInfo vertex_input_state_create_info = {
@@ -324,12 +341,196 @@ void lji_gfx_context_free_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
   free(buffer);
 }
 
+void lji_gfx_context_begin_frame(lji_gfx_Context *ctx)
+{
+  vkWaitForFences(ctx->logical_device, 1, &ctx->fences[ctx->frame_index], VK_TRUE, UINT64_MAX);
+
+  VkResult res;
+  if(VK_SUCCESS != (res = vkAcquireNextImageKHR(ctx->logical_device, ctx->swapchain, UINT64_MAX, ctx->img_acquired_semaphores[ctx->frame_index], NULL, &ctx->image_index))) {
+    if(res == VK_ERROR_OUT_OF_DATE_KHR || VK_SUBOPTIMAL_KHR) {
+      recreate_swapchain(ctx);
+      recreate_depth_attachment(ctx);
+    }
+
+    vkResetFences(ctx->logical_device, 1, &ctx->fences[ctx->frame_index]);
+    return;
+  }
+  
+  vkResetFences(ctx->logical_device, 1, &ctx->fences[ctx->frame_index]);
+}
+
+void lji_gfx_context_begin_command(lji_gfx_Context *ctx)
+{
+  VkCommandBuffer cb = ctx->command_buffers[ctx->frame_index];
+
+  if (VK_SUCCESS != vkResetCommandBuffer(cb, 0)) {
+    fprintf(stderr, "WARNING: Could not reset command buffer\n");
+    return;
+  }
+
+  VkCommandBufferBeginInfo command_buffer_begin_info = {
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+  };
+
+  if (VK_SUCCESS != vkBeginCommandBuffer(cb, &command_buffer_begin_info)) {
+    fprintf(stderr, "WARNING: Could not begin command buffer\n");
+    return;
+  }
+
+  transition_image_layout(cb, ctx->swapchain_images[ctx->image_index],
+                          VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+                          VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
+                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT);
+
+  transition_image_layout(cb, ctx->depth_image,
+                          VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+                          VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                          VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
+                          VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                          VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
+                         );
+
+  VkRenderingAttachmentInfo color_attachment_info = {
+    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+    .imageView = ctx->swapchain_image_views[ctx->image_index],
+    .imageLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    .clearValue = {
+      .color = {{ 0.0f, 0.0f, 0.0f, 1.0f }},
+    },
+  };
+
+  VkRenderingAttachmentInfo depth_attachment_info = {
+    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+    .imageView = ctx->depth_image_view,
+    .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+    .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+    .clearValue = { .depthStencil = { 1.0f, 0 } },
+  };
+
+  VkRenderingInfo rendering_info = {
+    .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+    .renderArea = {
+      .extent = {.width = ctx->window_width, .height = ctx->window_height}
+    },
+    .layerCount = 1,
+    .colorAttachmentCount = 1,
+    .pColorAttachments = &color_attachment_info,
+    .pDepthAttachment = &depth_attachment_info,
+  };
+
+  vkCmdBeginRendering(cb, &rendering_info);
+}
+
+void lji_gfx_context_bind_pipeline(lji_gfx_Context *ctx, lji_gfx_Pipeline *pipeline)
+{
+  VkCommandBuffer cb = ctx->command_buffers[ctx->frame_index];
+    
+  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->pipeline);
+  
+  VkViewport viewport = {
+    .width = (float) ctx->window_width,
+    .height = (float) ctx->window_height,
+    .minDepth = 0.0f,
+    .maxDepth = 1.0f,
+  };
+  
+  VkRect2D scissor = {
+    .extent = {
+      .width = ctx->window_width,
+      .height = ctx->window_height
+    },
+  };
+
+  vkCmdSetViewport(cb, 0, 1, &viewport);
+  vkCmdSetScissor(cb, 0, 1, &scissor);
+}
+
+void lji_gfx_context_bind_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
+{
+  VkCommandBuffer cb = ctx->command_buffers[ctx->frame_index];
+
+  if (VK_BUFFER_USAGE_VERTEX_BUFFER_BIT & buffer->usage) {
+    VkDeviceSize offsets[] = {0};
+    vkCmdBindVertexBuffers(cb, 0, 1, &buffer->buffer, offsets);
+  }
+  else if(VK_BUFFER_USAGE_INDEX_BUFFER_BIT & buffer->usage) {
+    vkCmdBindIndexBuffer(cb, buffer->buffer, 0, VK_INDEX_TYPE_UINT32);
+  }
+}
+
+void lji_gfx_context_draw(lji_gfx_Context *ctx, const uint32_t vertex_count, const  uint32_t instance_count, const uint32_t first_vertex, const uint32_t first_instance)
+{
+  vkCmdDraw(ctx->command_buffers[ctx->frame_index], vertex_count, instance_count, first_vertex, first_instance);
+}
+
+void lji_gfx_context_end_command(lji_gfx_Context *ctx)
+{
+  VkCommandBuffer cb = ctx->command_buffers[ctx->frame_index];
+  vkCmdEndRendering(cb);
+  
+  transition_image_layout(cb, ctx->swapchain_images[ctx->image_index],
+                          VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0,
+                          VK_IMAGE_ASPECT_COLOR_BIT);
+
+  if (VK_SUCCESS != vkEndCommandBuffer(cb)) {
+    fprintf(stderr, "WARNING: Could not end command buffer\n");
+  }
+
+  VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  VkSubmitInfo submit_info = {
+    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+    .waitSemaphoreCount = 1,
+    .pWaitSemaphores = &ctx->img_acquired_semaphores[ctx->frame_index],
+    .pWaitDstStageMask = &wait_stage,
+    .commandBufferCount = 1,
+    .pCommandBuffers = &cb,
+    .signalSemaphoreCount = 1,
+    .pSignalSemaphores = &ctx->rendering_complete_semaphores[ctx->image_index],
+  };
+
+  if (VK_SUCCESS != vkQueueSubmit(ctx->queue, 1, &submit_info, ctx->fences[ctx->frame_index])) {
+    fprintf(stderr, "WARNING: Could not submit draw command to queue\n");
+  }
+}
+
+void lji_gfx_context_end_frame(lji_gfx_Context *ctx)
+{
+  VkPresentInfoKHR present_info = {
+    .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+    .waitSemaphoreCount = 1,
+    .pWaitSemaphores = &ctx->rendering_complete_semaphores[ctx->image_index],
+    .swapchainCount = 1,
+    .pSwapchains = &ctx->swapchain,
+    .pImageIndices = &ctx->image_index
+  };
+
+  VkResult res;
+  if (VK_SUCCESS != (res = vkQueuePresentKHR(ctx->queue, &present_info))) {
+    if(res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) {
+      return;
+    }
+  }
+  ctx->frame_index = (ctx->frame_index + 1) % MAX_FRAMES_IN_FLIGHT;
+  vkDeviceWaitIdle(ctx->logical_device);
+}
+
 void lji_gfx_context_set_window_size(lji_gfx_Context *ctx, const uint32_t width, const uint32_t height)
 {
   ctx->window_width = width;
   ctx->window_height = height;
   if (ctx->initialized && ctx->swapchain != VK_NULL_HANDLE) {
-    // TODO recreate the swapchain
+    recreate_swapchain(ctx);
+    recreate_depth_attachment(ctx);
   }
 }
 
@@ -345,6 +546,7 @@ const char *lji_gfx_context_get_app_name(const lji_gfx_Context *ctx)
 
 void lji_gfx_context_free(lji_gfx_Context *ctx)
 {
+  vkDeviceWaitIdle(ctx->logical_device);
   free((void*)ctx->app_name);
   vkDestroyCommandPool(ctx->logical_device, ctx->command_pool, NULL);
   for(uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
@@ -718,6 +920,7 @@ static bool create_sync_primitives(lji_gfx_Context *ctx)
       return false;
     }
   }
+
   return true;
 }
 
@@ -831,4 +1034,90 @@ static void copy_buffer(lji_gfx_Context *ctx, VkBuffer dst, VkBuffer src, VkDevi
   vkQueueWaitIdle(ctx->queue);
 
   vkFreeCommandBuffers(ctx->logical_device, ctx->command_pool, 1, &command_buffer);
+}
+
+static void recreate_swapchain(lji_gfx_Context *ctx)
+{
+  vkDeviceWaitIdle(ctx->logical_device);
+  if (ctx->rendering_complete_semaphores) {
+    for(uint32_t i = 0; i < ctx->swapchain_image_count; ++i) {
+      vkDestroySemaphore(ctx->logical_device, ctx->rendering_complete_semaphores[i], NULL);
+    }
+    free(ctx->rendering_complete_semaphores);
+    ctx->rendering_complete_semaphores = NULL;
+  }
+  if (ctx->swapchain_image_views) {
+    for(uint32_t i = 0; i < ctx->swapchain_image_count; ++i) {
+      vkDestroyImageView(ctx->logical_device, ctx->swapchain_image_views[i], NULL);
+    }
+    free(ctx->swapchain_image_views);
+    ctx->swapchain_image_views = NULL;
+  }
+  free(ctx->swapchain_images);
+  ctx->swapchain_images = NULL;
+  vkDestroySwapchainKHR(ctx->logical_device, ctx->swapchain, NULL);
+
+  create_swapchain(ctx);
+
+  VkSemaphoreCreateInfo semaphore_create_info = {
+    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+  };
+  
+  ctx->rendering_complete_semaphores = malloc(sizeof(VkSemaphore) * ctx->swapchain_image_count);
+  for(uint32_t i = 0; i < ctx->swapchain_image_count; ++i) {
+    vkCreateSemaphore(ctx->logical_device, &semaphore_create_info, NULL, &ctx->rendering_complete_semaphores[i]);
+  }
+}
+
+static void recreate_depth_attachment(lji_gfx_Context *ctx)
+{
+  vkDeviceWaitIdle(ctx->logical_device);
+  for(uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+    vkDestroySemaphore(ctx->logical_device, ctx->img_acquired_semaphores[i], NULL);
+  }
+
+  VkSemaphoreCreateInfo semaphore_create_info = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+
+  for(uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+    vkCreateSemaphore(ctx->logical_device, &semaphore_create_info, NULL, &ctx->img_acquired_semaphores[i]);
+  }
+    
+  vkDestroyImageView(ctx->logical_device, ctx->depth_image_view, NULL);
+  vkDestroyImage(ctx->logical_device, ctx->depth_image, NULL);
+  vkFreeMemory(ctx->logical_device, ctx->depth_image_mem, NULL);
+  create_depth_attachment(ctx);
+}
+
+static void transition_image_layout(VkCommandBuffer cb, VkImage image,
+                                    VkImageLayout old_layout, VkImageLayout new_layout,
+                                    VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+                                    VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access,
+                                    VkImageAspectFlagBits aspect_mask)
+{
+  VkImageMemoryBarrier2 barrier = {
+    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+    .srcStageMask = src_stage,
+    .srcAccessMask = src_access,
+    .dstStageMask = dst_stage,
+    .dstAccessMask = dst_access,
+    .oldLayout = old_layout,
+    .newLayout = new_layout,
+    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    .image = image,
+    .subresourceRange = {
+      .aspectMask = aspect_mask,
+      .levelCount = 1,
+      .layerCount = 1,
+    },
+  };
+
+  VkDependencyInfo dependency_info = {
+    .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+    .imageMemoryBarrierCount = 1,
+    .pImageMemoryBarriers = &barrier,
+  };
+
+  vkCmdPipelineBarrier2(cb, &dependency_info);
+  
 }

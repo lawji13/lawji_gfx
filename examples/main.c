@@ -39,9 +39,10 @@ int main(int, char **)
   SDL_Vulkan_CreateSurface(window, gfx_context_get_vk_instance(ctx), NULL, &surface);
 
   gfx_context_init(ctx, surface, window_width, window_height, GRAPHICS_QUEUE | COMPUTE_QUEUE);
-  float triangle[] = {-0.5f, -0.5f, 0.0f,
-                      0.5f, -0.5f, 0.0f,
-                      0.0f, 0.5f, 0.0f};
+
+  float triangle[] = {0.0f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f,
+                      0.5f,  0.5f, 0.0f, 0.0f, 1.0f, 0.0f,
+                      -0.5f, 0.5f, 0.0f, 0.0f, 0.0f, 1.0f};
 
   gfx_Buffer *vertex_buffer = gfx_context_create_buffer(ctx, triangle, sizeof(triangle), VERTEX);
   if (!vertex_buffer) {
@@ -59,17 +60,33 @@ int main(int, char **)
   bool quit = false;
 
   while(!quit) {
-
     SDL_Event event;
     while(SDL_PollEvent(&event)) {
       switch(event.type) {
       case SDL_EVENT_QUIT:
         quit = true;
         break;
+      case SDL_EVENT_WINDOW_RESIZED:
+        SDL_GetWindowSize(window, &window_width, &window_height);
+        gfx_context_set_window_size(ctx, window_width, window_height);
+        break;
+      case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+
+        SDL_GetWindowSize(window, &window_width, &window_height);
+        gfx_context_set_window_size(ctx, window_width, window_height);
+        break;
       default:
         continue;
       }
     }
+
+    gfx_context_begin_frame(ctx);
+    gfx_context_begin_command(ctx);
+    gfx_context_bind_pipeline(ctx, pipeline);
+    gfx_context_bind_buffer(ctx, vertex_buffer);
+    gfx_context_draw(ctx, 3, 1, 0, 0);
+    gfx_context_end_command(ctx);
+    gfx_context_end_frame(ctx);
   }
 
   free(vert_source.content);
