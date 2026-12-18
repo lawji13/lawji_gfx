@@ -1,5 +1,5 @@
-#include "../lji_gfx.h"
-#include "util.h"
+#include <lji_gfx.h>
+#include <util.h>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -26,7 +26,6 @@ static void create_window()
   SDL_SetWindowRelativeMouseMode(window, true);
 }
 
-
 int main(int, char **)
 {
   create_window();
@@ -51,11 +50,10 @@ int main(int, char **)
 
   gfx_context_upload_buffer(ctx, vertex_buffer);
 
-  FileInfo vert_source = get_file_info("./examples/shaders/vert.spv");
-  FileInfo frag_source = get_file_info("./examples/shaders/frag.spv");
+  FileInfo vert_source = get_file_info("./shaders/vert.spv");
+  FileInfo frag_source = get_file_info("./shaders/frag.spv");
   
   gfx_Pipeline *pipeline = lji_gfx_context_create_pipeline(ctx, (const uint32_t *)vert_source.content, vert_source.size, (const uint32_t *) frag_source.content, frag_source.size);
-
 
   bool quit = false;
 

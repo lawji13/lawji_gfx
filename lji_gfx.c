@@ -1055,7 +1055,6 @@ static void create_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
   return;
 }
 
-
 static void copy_buffer(lji_gfx_Context *ctx, VkBuffer dst, VkBuffer src, VkDeviceSize size)
 {
   VkCommandBufferAllocateInfo alloc_info = {
