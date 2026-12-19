@@ -1,5 +1,5 @@
 TARGET=pc
-SRCS= *.c ../utils/util.c ../../lji_gfx.c
+SRCS= *.c ../utils/util.c
 CFLAGS= -Wall -Wextra -ggdb -D_DEBUG -lvulkan -lSDL3 -lm -I ../.. -I ../utils -I ../external/cglm/include
 
 ${TARGET}: ${SRCS} shaders

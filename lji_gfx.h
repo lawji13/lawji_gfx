@@ -4,6 +4,12 @@
 #include <vulkan/vulkan.h>
 #include <stdint.h>
 
+#ifdef LJI_GFX_MAX_FRAMES_IN_FLIGHT
+#define MAX_FRAMES_IN_FLIGHT LJI_GFX_MAX_FRAMES_IN_FLIGHT
+#else
+#define MAX_FRAMES_IN_FLIGHT 2
+#endif
+
 #ifndef LJI_NO_STRIP
 #define gfx_Context lji_gfx_Context
 #define gfx_Pipeline lji_gfx_Pipeline
@@ -110,4 +116,10 @@ VkInstance lji_gfx_context_get_vk_instance(const lji_gfx_Context *ctx);
 const char *lji_gfx_context_get_app_name(const gfx_Context *ctx);
 void lji_gfx_context_free(lji_gfx_Context *ctx);
 
+#ifdef LJI_GFX_IMPLEMENTATION
+#include "lji_gfx.c"
+#endif
+
 #endif //LJI_GFX_H
+
+

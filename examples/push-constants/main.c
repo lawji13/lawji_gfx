@@ -1,3 +1,4 @@
+#define LJI_GFX_IMPLEMENTATION
 #include <lji_gfx.h>
 #include <util.h>
 

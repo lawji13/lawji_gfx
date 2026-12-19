@@ -5,8 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_FRAMES_IN_FLIGHT 2
-
 #ifdef _DEBUG
 static const char *validation_layers[] = {"VK_LAYER_KHRONOS_validation"};
 #endif
