@@ -144,6 +144,14 @@ lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, lji_gfx_
     .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
     .setLayoutCount = 0,
   };
+
+  VkPushConstantRange push_constant_range = {0};
+  if (gfx_pipeline_create_info->use_push_constant) {
+    push_constant_range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    push_constant_range.size = gfx_pipeline_create_info->push_constant_size;
+    pipeline_layout_create_info.pushConstantRangeCount = 1;
+    pipeline_layout_create_info.pPushConstantRanges = &push_constant_range;
+  }
   
   if (VK_SUCCESS != vkCreatePipelineLayout(ctx->logical_device, &pipeline_layout_create_info, NULL, &pipeline->pipeline_layout)) {
     fprintf(stderr, "ERROR: Could not create pipeline layout\n");
@@ -191,7 +199,6 @@ lji_gfx_Pipeline *lji_gfx_context_create_pipeline(lji_gfx_Context *ctx, lji_gfx_
   uint32_t vertex_attr_desc_count = gfx_pipeline_create_info->vertex_attr_desc_count;
   VkVertexInputAttributeDescription vertex_attribs_desc[vertex_attr_desc_count] = {};
   for (uint32_t i = 0; i < vertex_attr_desc_count; ++i) {
-
     VkFormat format;
     switch (gfx_pipeline_create_info->vertex_attr_desc[i].format) {
     case ONE_FLOAT:
@@ -362,6 +369,11 @@ void lji_gfx_context_free_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer)
   vkDestroyBuffer(ctx->logical_device, buffer->buffer, NULL); 
   vkFreeMemory(ctx->logical_device, buffer->memory, NULL);
   free(buffer);
+}
+
+void lji_gfx_context_push_constant(lji_gfx_Context *ctx, lji_gfx_Pipeline *pipeline, const void *data, uint32_t size)
+{
+  vkCmdPushConstants(ctx->command_buffers[ctx->frame_index], pipeline->pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, size, data);
 }
 
 void lji_gfx_context_begin_frame(lji_gfx_Context *ctx)

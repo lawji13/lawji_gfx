@@ -28,6 +28,7 @@
 #define gfx_context_upload_buffer lji_gfx_context_upload_buffer
 #define gfx_context_bind_buffer lji_gfx_context_bind_buffer
 #define gfx_context_free_buffer lji_gfx_context_free_buffer
+#define gfx_context_push_constant lji_gfx_context_push_constant
 #define gfx_context_set_window_size lji_gfx_context_set_window_size
 #define gfx_context_get_vk_instance lji_gfx_context_get_vk_instance
 #define gfx_context_get_app_name lji_gfx_context_get_app_name
@@ -81,6 +82,7 @@ typedef struct lji_gfx_Pipeline_Create_Info {
   const lji_gfx_Vertex_Attribute_Desc *vertex_attr_desc;
   const uint32_t vertex_attr_desc_count;
   const bool use_push_constant;
+  const uint32_t push_constant_size;
 }lji_gfx_Pipeline_Create_Info;
 
 typedef struct lji_gfx_Context lji_gfx_Context;
@@ -102,6 +104,7 @@ lji_gfx_Buffer *lji_gfx_context_create_buffer(lji_gfx_Context *ctx, const void *
 bool lji_gfx_context_upload_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer);
 void lji_gfx_context_bind_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer);
 void lji_gfx_context_free_buffer(lji_gfx_Context *ctx, lji_gfx_Buffer *buffer);
+void lji_gfx_context_push_constant(lji_gfx_Context *ctx, lji_gfx_Pipeline *pipeline, const void *data, uint32_t size);
 void lji_gfx_context_set_window_size(lji_gfx_Context *ctx, const uint32_t width, const uint32_t height);
 VkInstance lji_gfx_context_get_vk_instance(const lji_gfx_Context *ctx);
 const char *lji_gfx_context_get_app_name(const gfx_Context *ctx);

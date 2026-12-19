@@ -1,0 +1,3 @@
+[submodule "examples/external/cglm"]
+	path = examples/external/cglm
+	url = git@github.com:recp/cglm.git
